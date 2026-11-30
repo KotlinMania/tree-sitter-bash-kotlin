@@ -17,7 +17,6 @@ import io.github.kotlinmania.build.FfiBuildSupport
 import io.github.kotlinmania.build.IdeSourceSetSupport
 import io.github.kotlinmania.build.NativeTestRunner
 import io.github.kotlinmania.build.SwiftExportSupport
-import io.github.kotlinmania.build.TreeSitterBashResourcesGenerator
 import io.github.kotlinmania.build.VerificationSupport
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.VersionCatalogsExtension
@@ -281,7 +280,7 @@ val swiftExportEnabled =
 val swiftExportEmbeddableVersion =
     providers
         .gradleProperty("versions.swiftExportEmbeddable")
-        .getOrElse("2.4.20-km.5-protocol-spi-defaults")
+        .getOrElse("2.4.20-km.5")
         .trim()
 val appleFrameworkEnabled = boolProperty("project.apple.framework.enabled", true)
 val appleFrameworkStatic = boolProperty("project.apple.framework.static", false)
@@ -488,23 +487,6 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
 // ============================================================================
 // kotlin { … } — Modeled on Kotlin/multiplatform-library-template
 // ============================================================================
-// kotlinmania:tree-sitter-bash-resources:v1 begin
-val bundledResourcesOutputDir = layout.buildDirectory.dir("generated/treesitterbash/commonMain/kotlin")
-val generateBundledTreeSitterBashResources =
-    tasks.register<BuildToolTask>("generateBundledTreeSitterBashResources") {
-        group = "build"
-        description = "Embeds the bundled Tree-sitter Bash grammar resources for every target."
-        toolClass.set(TreeSitterBashResourcesGenerator::class.java.name)
-        val resources = layout.projectDirectory.dir("src/common/commonMain/resources/io/github/kotlinmania/treesitterbash")
-        val nodeTypes = resources.file("node-types.json")
-        val highlights = resources.file("queries/highlights.scm")
-        arguments.addAll(nodeTypes.asFile.absolutePath, highlights.asFile.absolutePath)
-        arguments.add(bundledResourcesOutputDir.map { it.asFile.absolutePath })
-        inputs.files(nodeTypes, highlights).withPathSensitivity(PathSensitivity.RELATIVE)
-        outputs.dir(bundledResourcesOutputDir)
-    }
-// kotlinmania:tree-sitter-bash-resources:v1 end
-
 kotlin {
     jvmToolchain(jvmToolchainVersion)
 
@@ -917,7 +899,6 @@ kotlin {
             kotlin.setSrcDirs(listOf("$relPath/kotlin"))
             resources.setSrcDirs(listOf("$relPath/resources"))
         }
-        commonMain { kotlin.srcDir(generateBundledTreeSitterBashResources) }
         val projectNsPath = projectNamespace.replace(".", "/")
         commonMain.dependencies {
             commonMainDependencyBundle?.let { implementation(it) }
@@ -1195,7 +1176,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpack>().c
     nodeArgs += nodeHeapArg
 }
 
-val nodeVersion = providers.gradleProperty("node.version").getOrElse("24.22.0")
+val nodeVersion = providers.gradleProperty("node.version").getOrElse("24.22.3")
 val wasmNodeVersion = providers.gradleProperty("wasm.node.version").getOrElse(nodeVersion)
 val yarnVersion = providers.gradleProperty("yarn.version").getOrElse("1.22.22")
 val wasmYarnVersion = providers.gradleProperty("wasm.yarn.version").getOrElse(yarnVersion)
@@ -1304,8 +1285,8 @@ val activeNodeExtensionNames =
 activeNodeExtensionNames.forEach { extensionName ->
     rootProject.extensions.configure<BaseNodeJsRootExtension>(extensionName) {
         versions.webpack.version = webpackVersion
-        versions.webpackCli.version = providers.gradleProperty("node.webpackCli.version").getOrElse("7.2.3")
-        versions.karma.version = providers.gradleProperty("node.karma.version").getOrElse("npm:karma-maintained@6.4.8")
+        versions.webpackCli.version = providers.gradleProperty("node.webpackCli.version").getOrElse("7.3.1")
+        versions.karma.version = providers.gradleProperty("node.karma.version").getOrElse("npm:karma-maintained@6.4.9")
         versions.karmaWebpack.version = "file:$patchedKarmaWebpackPackage"
         versions.mocha.version = providers.gradleProperty("node.mocha.version").getOrElse("12.0.0-beta-10")
         versions.kotlinWebHelpers.version = providers.gradleProperty("node.kotlinWebHelpers.version").getOrElse("3.1.0")
@@ -1412,20 +1393,20 @@ if (jvmFfiEnabled && jvmTargetEnabled) {
             filter.includeTestsMatching("*.HostIoTest")
         }
     tasks.named("check") { dependsOn(packagedJniTest) }
+}
 
-    if (androidTargetEnabled) {
-        val compileAndroidJni =
-            FfiBuildSupport.registerAndroidJniTask(
-                project,
-                ffiName,
-                ffiNameLower,
-                nativeFfiEnabled,
-                nativeFfiCompileWrapper,
-                projectKonanDataDirectory.get(),
-            )
-        extensions.getByType<KotlinMultiplatformAndroidComponentsExtension>().onVariants { variant ->
-            requireNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(compileAndroidJni) { it.nativeDirectory }
-        }
+if (jvmFfiEnabled && androidTargetEnabled) {
+    val compileAndroidJni =
+        FfiBuildSupport.registerAndroidJniTask(
+            project,
+            ffiName,
+            ffiNameLower,
+            nativeFfiEnabled,
+            nativeFfiCompileWrapper,
+            projectKonanDataDirectory.get(),
+        )
+    extensions.getByType<KotlinMultiplatformAndroidComponentsExtension>().onVariants { variant ->
+        requireNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(compileAndroidJni) { it.nativeDirectory }
     }
 }
 
@@ -1736,11 +1717,8 @@ val macHasHypervisorSupport =
         ProcessBuilder("/usr/sbin/sysctl", "-n", "kern.hv_support")
             .start()
             .let { proc ->
-                val out =
-                    proc.inputStream
-                        .bufferedReader()
-                        .readText()
-                        .trim()
+                val reader = proc.inputStream.bufferedReader()
+                val out = reader.readText().trim()
                 proc.waitFor() == 0 && out == "1"
             }
 
@@ -1773,12 +1751,10 @@ val androidNativeRuntimeTasks =
                     .get()
                     .asFile.absolutePath,
             )
-            val isHostMatchingAbi =
-                (
-                    (target == "androidNativeArm64" && hostIsArm64ForAndroidNative) ||
-                        (target == "androidNativeX64" && !hostIsArm64ForAndroidNative)
-                ) &&
-                    macHasHypervisorSupport
+            val abiMatchesHost =
+                (target == "androidNativeArm64" && hostIsArm64ForAndroidNative) ||
+                    (target == "androidNativeX64" && !hostIsArm64ForAndroidNative)
+            val isHostMatchingAbi = abiMatchesHost && macHasHypervisorSupport
             if (!isHostMatchingAbi) {
                 arguments.add("--allow-unavailable")
             }
