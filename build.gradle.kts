@@ -17,6 +17,7 @@ import io.github.kotlinmania.build.FfiBuildSupport
 import io.github.kotlinmania.build.IdeSourceSetSupport
 import io.github.kotlinmania.build.NativeTestRunner
 import io.github.kotlinmania.build.SwiftExportSupport
+import io.github.kotlinmania.build.TreeSitterBashResourcesGenerator
 import io.github.kotlinmania.build.VerificationSupport
 import org.gradle.api.GradleException
 import org.gradle.api.artifacts.VersionCatalogsExtension
@@ -487,6 +488,23 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
 // ============================================================================
 // kotlin { … } — Modeled on Kotlin/multiplatform-library-template
 // ============================================================================
+// kotlinmania:tree-sitter-bash-resources:v1 begin
+val bundledResourcesOutputDir = layout.buildDirectory.dir("generated/treesitterbash/commonMain/kotlin")
+val generateBundledTreeSitterBashResources =
+    tasks.register<BuildToolTask>("generateBundledTreeSitterBashResources") {
+        group = "build"
+        description = "Embeds the bundled Tree-sitter Bash grammar resources for every target."
+        toolClass.set(TreeSitterBashResourcesGenerator::class.java.name)
+        val resources = layout.projectDirectory.dir("src/common/commonMain/resources/io/github/kotlinmania/treesitterbash")
+        val nodeTypes = resources.file("node-types.json")
+        val highlights = resources.file("queries/highlights.scm")
+        arguments.addAll(nodeTypes.asFile.absolutePath, highlights.asFile.absolutePath)
+        arguments.add(bundledResourcesOutputDir.map { it.asFile.absolutePath })
+        inputs.files(nodeTypes, highlights).withPathSensitivity(PathSensitivity.RELATIVE)
+        outputs.dir(bundledResourcesOutputDir)
+    }
+// kotlinmania:tree-sitter-bash-resources:v1 end
+
 kotlin {
     jvmToolchain(jvmToolchainVersion)
 
@@ -899,6 +917,7 @@ kotlin {
             kotlin.setSrcDirs(listOf("$relPath/kotlin"))
             resources.setSrcDirs(listOf("$relPath/resources"))
         }
+        commonMain { kotlin.srcDir(generateBundledTreeSitterBashResources) }
         val projectNsPath = projectNamespace.replace(".", "/")
         commonMain.dependencies {
             commonMainDependencyBundle?.let { implementation(it) }
