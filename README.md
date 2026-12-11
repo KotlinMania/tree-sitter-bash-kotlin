@@ -71,7 +71,7 @@ npm run test:watch
 
 ```kotlin
 dependencies {
-    implementation("io.github.kotlinmania:tree-sitter-bash-kotlin:0.1.1")
+    implementation("io.github.kotlinmania:tree-sitter-bash-kotlin:0.1.2")
 }
 ```
 

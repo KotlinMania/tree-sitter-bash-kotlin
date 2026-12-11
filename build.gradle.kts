@@ -281,7 +281,7 @@ val swiftExportEnabled =
 val swiftExportEmbeddableVersion =
     providers
         .gradleProperty("versions.swiftExportEmbeddable")
-        .getOrElse("2.4.20-km.5-protocol-spi-defaults")
+        .getOrElse("2.4.20-km.6")
         .trim()
 val appleFrameworkEnabled = boolProperty("project.apple.framework.enabled", true)
 val appleFrameworkStatic = boolProperty("project.apple.framework.static", false)
@@ -1195,7 +1195,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpack>().c
     nodeArgs += nodeHeapArg
 }
 
-val nodeVersion = providers.gradleProperty("node.version").getOrElse("24.22.0")
+val nodeVersion = providers.gradleProperty("node.version").getOrElse("24.22.3")
 val wasmNodeVersion = providers.gradleProperty("wasm.node.version").getOrElse(nodeVersion)
 val yarnVersion = providers.gradleProperty("yarn.version").getOrElse("1.22.22")
 val wasmYarnVersion = providers.gradleProperty("wasm.yarn.version").getOrElse(yarnVersion)
@@ -1304,8 +1304,8 @@ val activeNodeExtensionNames =
 activeNodeExtensionNames.forEach { extensionName ->
     rootProject.extensions.configure<BaseNodeJsRootExtension>(extensionName) {
         versions.webpack.version = webpackVersion
-        versions.webpackCli.version = providers.gradleProperty("node.webpackCli.version").getOrElse("7.2.3")
-        versions.karma.version = providers.gradleProperty("node.karma.version").getOrElse("npm:karma-maintained@6.4.8")
+        versions.webpackCli.version = providers.gradleProperty("node.webpackCli.version").getOrElse("7.3.1")
+        versions.karma.version = providers.gradleProperty("node.karma.version").getOrElse("npm:karma-maintained@6.4.9")
         versions.karmaWebpack.version = "file:$patchedKarmaWebpackPackage"
         versions.mocha.version = providers.gradleProperty("node.mocha.version").getOrElse("12.0.0-beta-10")
         versions.kotlinWebHelpers.version = providers.gradleProperty("node.kotlinWebHelpers.version").getOrElse("3.1.0")
@@ -1385,6 +1385,8 @@ listOf("js", "wasmJs", "wasmWasi").filter(::targetEnabled).forEach { targetPrefi
 // ============================================================================
 FfiBuildSupport.configureHostTestDependencyNatives(project, jvmFfiEnabled, ffiName)
 
+val currentHostFfiRequired = FfiBuildSupport.isCurrentHostRequired(project)
+
 if (jvmFfiEnabled && jvmTargetEnabled) {
     val packageFfiJni = FfiBuildSupport.registerJniTasks(project, ffiName, ffiNameLower, projectNamespace)
     kotlin.sourceSets.named("jvmMain") { resources.srcDir(packageFfiJni) }
@@ -1411,38 +1413,120 @@ if (jvmFfiEnabled && jvmTargetEnabled) {
             filter.isFailOnNoMatchingTests = false
             filter.includeTestsMatching("*.HostIoTest")
         }
-    tasks.named("check") { dependsOn(packagedJniTest) }
+    if (currentHostFfiRequired) {
+        tasks.named("check") { dependsOn(packagedJniTest) }
+    }
+}
 
-    if (androidTargetEnabled) {
-        val compileAndroidJni =
-            FfiBuildSupport.registerAndroidJniTask(
-                project,
-                ffiName,
-                ffiNameLower,
-                nativeFfiEnabled,
-                nativeFfiCompileWrapper,
-                projectKonanDataDirectory.get(),
-            )
-        extensions.getByType<KotlinMultiplatformAndroidComponentsExtension>().onVariants { variant ->
-            requireNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(compileAndroidJni) { it.nativeDirectory }
-        }
+if (jvmFfiEnabled && androidTargetEnabled) {
+    val compileAndroidJni =
+        FfiBuildSupport.registerAndroidJniTask(
+            project,
+            ffiName,
+            ffiNameLower,
+            nativeFfiEnabled,
+            nativeFfiCompileWrapper,
+            projectKonanDataDirectory.get(),
+        )
+    extensions.getByType<KotlinMultiplatformAndroidComponentsExtension>().onVariants { variant ->
+        requireNotNull(variant.sources.jniLibs).addGeneratedSourceDirectory(compileAndroidJni) { it.nativeDirectory }
     }
 }
 
 if (napiFfiEnabled && jsTargetEnabled) {
     val nodeExecutable = rootProject.extensions.getByType<NodeJsEnvSpec>().executable
-    FfiBuildSupport.registerNapiTasks(
-        project,
-        ffiName,
-        ffiNameLower,
-        ffiNapiDir,
-        ffiNpmPackage,
-        nodeVersion,
-        nodeExecutable,
-    )
+    val packageFfiNapi =
+        FfiBuildSupport.registerNapiTasks(
+            project,
+            ffiName,
+            ffiNameLower,
+            ffiNapiDir,
+            ffiNpmPackage,
+            nodeVersion,
+            nodeExecutable,
+        )
+    kotlin.sourceSets.named("jsMain") { resources.srcDir(packageFfiNapi) }
+    if (wasmJsTargetEnabled) {
+        kotlin.sourceSets.named("wasmJsMain") { resources.srcDir(packageFfiNapi) }
+    }
 }
 
 FfiBuildSupport.configureIncludedBuildsFfi(project, jvmFfiEnabled)
+
+// Uniform host FFI CI/publish lifecycle tasks (independent of project.ffi.name / namespace)
+tasks.register("buildHostJniPayload") {
+    group = "build"
+    description = "Builds and stages host debug+release JNI shared libraries for packaging"
+    if (jvmFfiEnabled && jvmTargetEnabled && currentHostFfiRequired) {
+        dependsOn("stageHostJniPayload", "jvmJar")
+    }
+}
+
+tasks.register("testHostJniPayload") {
+    group = "verification"
+    description = "Builds, stages, and tests host debug+release JNI shared libraries"
+    if (jvmFfiEnabled && jvmTargetEnabled && currentHostFfiRequired) {
+        dependsOn("buildHostJniPayload", "packagedJniTest", "jvmTest")
+    }
+}
+
+tasks.register("buildHostNapiPayload") {
+    group = "build"
+    description = "Builds and stages host debug+release N-API .node binaries for packaging"
+    if (napiFfiEnabled && jsTargetEnabled && currentHostFfiRequired) {
+        dependsOn("stageHostNapiPayload", "compileDevelopmentLibraryKotlinJs", "compileProductionLibraryKotlinJs")
+    }
+}
+
+tasks.register("testHostNapiPayload") {
+    group = "verification"
+    description = "Builds, stages, and tests host debug+release N-API .node binaries"
+    if (napiFfiEnabled && jsTargetEnabled && currentHostFfiRequired) {
+        dependsOn("buildHostNapiPayload", "jsNodeTest")
+    }
+}
+
+val currentHostNativeTarget = FfiBuildSupport.resolveCurrentHostNativeTarget()
+val currentHostNativeTargetCap = currentHostNativeTarget.replaceFirstChar { it.uppercase() }
+val hostNativeFfiApplicable =
+    nativeFfiEnabled &&
+        currentHostNativeTarget in enabledNativeTargets &&
+        (nativeFfiTargetNames.isEmpty() || currentHostNativeTarget in nativeFfiTargetNames)
+
+tasks.register("verifyHostNativeFfi") {
+    group = "verification"
+    description = "Compiles debug+release native C/ASM wrappers and executes host Kotlin/Native tests"
+    if (hostNativeFfiApplicable) {
+        if (nativeFfiCompileWrapper) {
+            dependsOn(
+                "compile${ffiName}WrapperDebugFor$currentHostNativeTargetCap",
+                "compile${ffiName}WrapperReleaseFor$currentHostNativeTargetCap",
+                "compile${ffiName}WrapperFor$currentHostNativeTargetCap",
+            )
+        }
+        dependsOn("compileKotlin$currentHostNativeTargetCap", "${currentHostNativeTarget}Test")
+    }
+}
+
+val linuxArm64NativeFfiApplicable =
+    nativeFfiEnabled &&
+        "linuxArm64" in enabledNativeTargets &&
+        (nativeFfiTargetNames.isEmpty() || "linuxArm64" in nativeFfiTargetNames)
+
+tasks.register("buildLinuxArm64NativeTestFfi") {
+    group = "verification"
+    description = "Cross-compiles debug+release linuxArm64 C/ASM wrappers and links the linuxArm64 test executable"
+    if (linuxArm64NativeFfiApplicable) {
+        if (nativeFfiCompileWrapper) {
+            dependsOn(
+                "compile${ffiName}WrapperDebugForLinuxArm64",
+                "compile${ffiName}WrapperReleaseForLinuxArm64",
+                "compile${ffiName}WrapperForLinuxArm64",
+            )
+        }
+        dependsOn("compileKotlinLinuxArm64", "linuxArm64TestBinaries")
+    }
+}
 
 // ============================================================================
 // Swift Export & Maven Central Portal Support
@@ -1455,7 +1539,7 @@ val hasAppleTargets =
     kotlin.targets
         .withType<KotlinNativeTarget>()
         .any { it.konanTarget.family.isAppleFamily }
-CentralPortalSupport.configure(project, publishProjectName, jvmFfiEnabled, hasAppleTargets)
+CentralPortalSupport.configure(project, publishProjectName, jvmFfiEnabled, napiFfiEnabled, hasAppleTargets)
 
 // ============================================================================
 // Verification, Build Aggregates & Runtime Validation
@@ -1585,12 +1669,12 @@ val fullTargetBuildTaskNames =
             add("${target}Binaries")
             add("${target}TestBinaries")
         }
-        if (jvmFfiEnabled && jvmTargetEnabled) {
+        if (jvmFfiEnabled && jvmTargetEnabled && currentHostFfiRequired) {
             add("compile${ffiName}JniDebug")
             add("compile${ffiName}JniRelease")
             add("compile${ffiName}Jni")
         }
-        if (napiFfiEnabled && jsTargetEnabled) {
+        if (napiFfiEnabled && jsTargetEnabled && currentHostFfiRequired) {
             add("buildNode${ffiName}Debug")
             add("buildNode${ffiName}Release")
             add("buildNode$ffiName")
@@ -1632,8 +1716,8 @@ val debugBuildTaskNames =
                 add("compile${ffiName}WrapperDebugFor$targetCap")
             }
         }
-        if (jvmFfiEnabled && jvmTargetEnabled) add("compile${ffiName}JniDebug")
-        if (napiFfiEnabled && jsTargetEnabled) add("buildNode${ffiName}Debug")
+        if (jvmFfiEnabled && jvmTargetEnabled && currentHostFfiRequired) add("compile${ffiName}JniDebug")
+        if (napiFfiEnabled && jsTargetEnabled && currentHostFfiRequired) add("buildNode${ffiName}Debug")
     }
 
 val releaseBuildTaskNames =
@@ -1663,8 +1747,8 @@ val releaseBuildTaskNames =
                 add("compile${ffiName}WrapperReleaseFor$targetCap")
             }
         }
-        if (jvmFfiEnabled && jvmTargetEnabled) add("compile${ffiName}JniRelease")
-        if (napiFfiEnabled && jsTargetEnabled) add("buildNode${ffiName}Release")
+        if (jvmFfiEnabled && jvmTargetEnabled && currentHostFfiRequired) add("compile${ffiName}JniRelease")
+        if (napiFfiEnabled && jsTargetEnabled && currentHostFfiRequired) add("buildNode${ffiName}Release")
     }
 
 val verifierProperties =
@@ -1736,11 +1820,8 @@ val macHasHypervisorSupport =
         ProcessBuilder("/usr/sbin/sysctl", "-n", "kern.hv_support")
             .start()
             .let { proc ->
-                val out =
-                    proc.inputStream
-                        .bufferedReader()
-                        .readText()
-                        .trim()
+                val reader = proc.inputStream.bufferedReader()
+                val out = reader.readText().trim()
                 proc.waitFor() == 0 && out == "1"
             }
 
@@ -1773,12 +1854,10 @@ val androidNativeRuntimeTasks =
                     .get()
                     .asFile.absolutePath,
             )
-            val isHostMatchingAbi =
-                (
-                    (target == "androidNativeArm64" && hostIsArm64ForAndroidNative) ||
-                        (target == "androidNativeX64" && !hostIsArm64ForAndroidNative)
-                ) &&
-                    macHasHypervisorSupport
+            val abiMatchesHost =
+                (target == "androidNativeArm64" && hostIsArm64ForAndroidNative) ||
+                    (target == "androidNativeX64" && !hostIsArm64ForAndroidNative)
+            val isHostMatchingAbi = abiMatchesHost && macHasHypervisorSupport
             if (!isHostMatchingAbi) {
                 arguments.add("--allow-unavailable")
             }

@@ -1,0 +1,5 @@
+package = io.github.kotlinmania.treesitterbash.cinterop
+headers = treesitterbash_wrapper.h
+headerFilter = treesitterbash_wrapper.h
+compilerOpts = -Isrc/native/interop/cinterop
+staticLibraries = treesitterbash_wrapper.a

@@ -42,6 +42,7 @@ import TreeSitterBash
         _ = language.intoRaw()
         #expect(language == LANGUAGE)
         #expect(!language.toString().isEmpty)
+        #expect(treeSitterBash() != 0)
     }
 }
 
